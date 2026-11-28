@@ -60,7 +60,7 @@ def _read_max_blocks():
 def _read_abilities():
     text = (ROOT / "scripts" / "Global.gd").read_text()
     block = re.search(r"var abilities: Dictionary = \{(.*?)\}", text, re.S).group(1)
-    return re.findall(r'&"(\w+)"', block)
+    return re.findall(r'&?"(\w+)"\s*:', block)
 
 
 def _read_maze():
