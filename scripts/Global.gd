@@ -43,7 +43,7 @@ const HIDDEN_WATER_META := &"hidden_water_cells"
 const SAVE_PATH := "user://game.save"
 const SAVE_VERSION := 2
 
-# Al cargar: el player aparece en (coords de la room) en vez de en la posición inicial
+# layer aparece en coords de la room
 var has_load_spawn := false
 var load_spawn := Vector2.ZERO
 
