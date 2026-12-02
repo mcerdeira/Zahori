@@ -301,21 +301,24 @@ class RoomSim:
             return True
         return False
 
-    def ghost_cells(self, ghosts):
+    def ghost_cells(self, ghosts, act=0):
         out = set()
         for i, g in enumerate(ghosts):
-            out |= set(self._ghost_segment(i, g))
+            out |= set(self._ghost_segment(i, g, act))
         return out
 
     # -- fantasmas --
-    def _ghost_segment(self, i, anchor):
+    def _ghost_segment(self, i, anchor, act=0):
+        """Celdas que recorre el fantasma. Con eat se asume que el player ya se comió las
+        piedras que lo frenaban (igual que blocked() las trata como vacías)."""
         x, y = anchor
+        open_tiles = " S" if act & BIT.get("eat", 0) else " "
         horiz = self.ghost_axes[i] == 0
         dx, dy = (1, 0) if horiz else (0, 1)
         cells = [(x, y)]
         for s in (1, -1):
             cx, cy = x + dx * s, y + dy * s
-            while self.tile(cx, cy) == " " and self.col_min <= cx <= self.col_max and self.row_min <= cy <= self.row_max:
+            while self.tile(cx, cy) in open_tiles and self.col_min <= cx <= self.col_max and self.row_min <= cy <= self.row_max:
                 cells.append((cx, cy))
                 cx, cy = cx + dx * s, cy + dy * s
         return sorted(cells)
@@ -416,7 +419,7 @@ class RoomSim:
         if boat and y == self.boat_rider_row(boat) and x in self.boat_cols(boat):
             res += self._launch(x, y, act, dyn)
         # Morir a propósito contra un fantasma (si su recorrido pasa al lado)
-        gc = self.ghost_cells(ghosts)
+        gc = self.ghost_cells(ghosts, act)
         if any((x + d, y + e) in gc for d in (-1, 0, 1) for e in (-1, 0, 1)):
             res.append((("death",), dyn, "ghost"))
         return res
@@ -435,7 +438,7 @@ class RoomSim:
                         break
                 if hit is None:
                     for i, g in enumerate(ghosts):
-                        if (c, y) in self._ghost_segment(i, g):
+                        if (c, y) in self._ghost_segment(i, g, act):
                             hit = ("ghost", i)
                             break
                 if hit:
@@ -452,8 +455,11 @@ class RoomSim:
                         ndyn = dyn
                     for ev in self.land(nx, ny, act, ndyn, 0):
                         res.append((ev, ndyn, f"teleport-{hit[0]}"))
-                    break
-                if self.tile(c, y) != " " or (boat and self.blocked(c, y, act, boat)):
+                    if hit[0] == "plant":
+                        break
+                    # El fantasma se mueve: esperando, el disparo lo puede agarrar en
+                    # cualquier celda de su recorrido que alcance el rayo.
+                if self.blocked(c, y, act, boat):
                     break
                 c += d
         return res

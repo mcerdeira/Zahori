@@ -71,6 +71,13 @@ sources/7 = SubResource("TileSetAtlasSource_aqg5f")
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_jyhfs"]
 shader = ExtResource("11_ot84g")
 shader_parameter/amount = 0.2
+shader_parameter/crt = true
+shader_parameter/curvature = 0.035
+shader_parameter/corner_radius = 10.0
+shader_parameter/scanlines = 0.14
+shader_parameter/glow = 0.3
+shader_parameter/vignette = 0.35
+shader_parameter/brightness = 1.08
 
 [node name="Main" type="Node2D" unique_id=1210615546]
 script = ExtResource("1_x81dg")
@@ -99,7 +106,11 @@ offset_bottom = 341.0
 position = Vector2(56, 166)
 target_scene = "uid://n2yxbr75om0k"
 
-[node name="Door2" parent="." unique_id=993677731 instance=ExtResource("12_y1c37")]
+[node name="Door3" parent="." unique_id=993677731 instance=ExtResource("12_y1c37")]
+position = Vector2(120, 214)
+target_scene = "uid://j5v4kikcrrri"
+
+[node name="Door2" parent="." unique_id=2027356289 instance=ExtResource("12_y1c37")]
 position = Vector2(520, 166)
 target_scene = "uid://bn7qlf5nu4moi"
 
