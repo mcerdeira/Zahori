@@ -284,3 +284,12 @@ slam = (lowpass(grit, 0.25) * 1.6 + triangle(sweep(90, 35, d), d) * 0.9
         + square(sweep(70, 40, d), d, 0.25) * 0.25) * env(d, attack=0.002, curve=3.5)
 rumble = lowpass(np.repeat(seal_rng.uniform(-1, 1, n // 8 + 1), 8)[:n], 0.15) * env(d, attack=0.05, curve=1.6) * 0.8
 save("door_seal", slam + rumble, 0.6)
+
+# Fantasma: choca contra una pared y da la vuelta. Golpe sordo y grave (un "tum" apagado):
+# hay rooms con muchos fantasmas, así que es corto y sin ataque duro, pero con algo de
+# armónicos en 120-250 Hz para que se escuche sobre la música y en parlantes chicos.
+# Sin ruido: no toca el rng.
+d = 0.14
+f = sweep(150, 85, d)
+thud = (triangle(f, d) + square(f, d, 0.25) * 0.45 + triangle(f * 2, d) * 0.25) * env(d, attack=0.006, curve=2.5)
+save("ghost_bump", lowpass(thud, 0.3), 0.6)

@@ -27,6 +27,7 @@ const SOUNDS := {
 	"door_seal": preload("res://sounds/door_seal.wav"),
 	"heart_lub": preload("res://sounds/heart_lub.wav"),
 	"heart_dub": preload("res://sounds/heart_dub.wav"),
+	"ghost_bump": preload("res://sounds/ghost_bump.wav"),
 }
 
 @export var voices: int = 8

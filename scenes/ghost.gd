@@ -6,11 +6,16 @@ enum Axis { HORIZONTAL, VERTICAL }
 @export var start_reversed: bool = false
 @export var speed: float = 80.0
 @export var interchangeable: bool = true
+@export var bump_volume: float = -4.0 ## dB
+@export var bump_cooldown: float = 0.15 ## s, compartido entre todos los fantasmas
+
+static var _last_bump_ms := -100000
 
 var _sign := 1.0
 
 func _ready() -> void:
 	_sign = -1.0 if start_reversed else 1.0
+	add_to_group("ghosts")
 
 func _physics_process(delta: float) -> void:
 	var axis := Vector2.RIGHT if direction == Axis.HORIZONTAL else Vector2.DOWN
@@ -26,11 +31,22 @@ func _physics_process(delta: float) -> void:
 	if PhysicsServer2D.body_test_motion(get_rid(), params, result):
 		global_position += result.get_travel()
 		_sign = -_sign
+		_bump()
 	else:
 		global_position += motion
 	if direction == Axis.HORIZONTAL:
 		$sprite.flip_h = _sign < 0.0
 	_check_hurt()
+
+func _bump() -> void:
+	var now := Time.get_ticks_msec()
+	if now - _last_bump_ms < bump_cooldown * 1000.0:
+		return
+	if not get_viewport_rect().has_point(get_global_transform_with_canvas().origin):
+		return
+	_last_bump_ms = now
+	var crowd := get_tree().get_nodes_in_group("ghosts").size()
+	Sfx.play("ghost_bump", randf_range(0.85, 1.15), bump_volume - 1.5 * log(maxf(crowd, 1)) / log(2.0))
 
 func _check_hurt() -> void:
 	var hurt := _shape_rect($hurtbox/collider)

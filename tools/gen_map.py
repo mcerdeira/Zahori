@@ -25,7 +25,12 @@ si no tiene, la primera línea del texto. Debajo, cada fragmento de la tableta c
 Un * rojo al lado de la etiqueta marca los altares y fragmentos que no están ubicados en ninguna room
 o que están en más de una (contando también las del laberinto).
 
-Uso: python3 tools/gen_map.py [--no-capture] [salida.png]   (por defecto tools/map.png)
+Con --no-spoilers arma el mismo esquema para mostrar sin revelar el contenido: las capturas se
+pixelan y difuminan en un tramado de pocos tonos del color dominante de cada room (se adivina el
+clima, no el diseño), y no muestra el machete, los altares ni los fragmentos.
+Por defecto lo guarda en tools/map_public.png.
+
+Uso: python3 tools/gen_map.py [--no-capture] [--no-spoilers] [salida.png]   (por defecto tools/map.png)
      GODOT=/ruta/al/binario si `godot` no está en el PATH.
 """
 
@@ -38,7 +43,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rooms_model import room_files  # noqa: E402
@@ -109,6 +114,14 @@ def is_secret(name):
     return name.startswith("secret")
 
 
+def spawn_of(sec):
+    """spawn_point de una puerta si tiene use_spawn_point (dónde aparece el player al llegar por ella)."""
+    if not re.search(r"^use_spawn_point = true", sec, re.M):
+        return None
+    m = re.search(r"^spawn_point = Vector2\(([-\d.e]+), ([-\d.e]+)\)", sec, re.M)
+    return (float(m.group(1)), float(m.group(2))) if m else (0.0, 0.0)
+
+
 def parse_scene(path: Path):
     """Devuelve (uid, puertas, altares, fragmentos) de un .tscn.
     Puertas: lista de {"target": target_scene, "pos": (x, y) px, "instant": bool}.
@@ -136,6 +149,7 @@ def parse_scene(path: Path):
                 "target": target.group(1) if target else "",
                 "pos": (float(p.group(1)), float(p.group(2))) if p else (0.0, 0.0),
                 "instant": bool(re.search(r"^instant = true", sec, re.M)),
+                "spawn": spawn_of(sec),
             })
         elif inst_path.endswith("altar.tscn"):
             kind = re.search(r"^kind = (\d+)", sec, re.M)
@@ -469,26 +483,92 @@ def bezier(a, ctrl, b, steps=24):
     ]
 
 
-def hits_box(points, boxes):
-    for bx, by in boxes:
-        for x, y in points:
-            if bx - 4 < x < bx + BOX_W + 4 and by - 4 < y < by + BOX_H + 4:
-                return True
-    return False
+def box_hits(points, boxes):
+    """Cuántos puntos de la curva caen sobre otras rooms."""
+    return sum(1 for bx, by in boxes for x, y in points
+               if bx - 4 < x < bx + BOX_W + 4 and by - 4 < y < by + BOX_H + 4)
 
 
 def edge_path(pa, pb, others):
-    """Recta de pa a pb si no pisa otras rooms; si no, una curva que se va abriendo hasta esquivarlas."""
+    """Recta de pa a pb si no pisa otras rooms; si no, una curva que se va abriendo hasta esquivarlas.
+    Si ninguna las esquiva del todo, la que menos pisa."""
     dx, dy = pb[0] - pa[0], pb[1] - pa[1]
     length = max((dx * dx + dy * dy) ** 0.5, 1)
     nx, ny = -dy / length, dx / length
     mid = ((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2)
-    for k in [0, 1, -1, 2, -2, 3, -3, 4, -4]:
+    best, best_hits = None, None
+    for k in [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]:
         off = k * (BOX_H * 0.5)
-        pts = bezier(pa, (mid[0] + nx * off, mid[1] + ny * off), pb)
-        if not hits_box(pts, others):
+        pts = bezier(pa, (mid[0] + nx * off, mid[1] + ny * off), pb, steps=48)
+        hits = box_hits(pts, others)
+        if hits == 0:
             return pts
-    return bezier(pa, mid, pb)
+        if best_hits is None or hits < best_hits:
+            best, best_hits = pts, hits
+    # Rodear: salir de las dos puertas hacia el mismo lado (por los pasillos entre rooms).
+    for amount in (60, 100, 140, 180, 220):
+        for vx, vy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            pts = cubic(pa, (pa[0] + vx * amount, pa[1] + vy * amount),
+                        (pb[0] + vx * amount, pb[1] + vy * amount), pb)
+            hits = box_hits(pts, others)
+            if hits == 0:
+                return pts
+            if hits < best_hits:
+                best, best_hits = pts, hits
+    return best
+
+
+def cubic(a, c1, c2, b, steps=48):
+    return [((1 - t) ** 3 * a[0] + 3 * (1 - t) ** 2 * t * c1[0] + 3 * (1 - t) * t * t * c2[0] + t ** 3 * b[0],
+             (1 - t) ** 3 * a[1] + 3 * (1 - t) ** 2 * t * c1[1] + 3 * (1 - t) * t * t * c2[1] + t ** 3 * b[1])
+            for t in (i / steps for i in range(steps + 1))]
+
+
+def arrival_point(door):
+    """Dónde aparece el player al usar una puerta que lleva a su misma room: en el spawn_point de
+    esa misma puerta si lo tiene (Global.find_spawn_door elige la puerta por la que salió)."""
+    return door["spawn"] if door["spawn"] is not None else door["pos"]
+
+
+def draw_self_links(d, rooms, pos):
+    """Puertas que llevan a su propia room: un arco por fuera del cuadro, de la puerta al punto de
+    llegada. Si dos se llevan una a la otra, un solo arco gris; si no, naranja con flecha."""
+    near = lambda p, q: abs(p[0] - q[0]) <= 16 and abs(p[1] - q[1]) <= 16
+    for n, r in rooms.items():
+        if n not in pos:
+            continue
+        loops = [dr for dr in r["door_list"] if dr["dest"] == n]
+        done = set()
+        for i, dr in enumerate(loops):
+            if i in done:
+                continue
+            done.add(i)
+            target = arrival_point(dr)
+            mate = next((j for j, o in enumerate(loops) if j not in done
+                         and near(o["pos"], target) and near(arrival_point(o), dr["pos"])), None)
+            one_way = mate is None
+            if mate is not None:
+                done.add(mate)
+            pa = door_point(pos[n], dr)
+            pb = door_point(pos[n], {"pos": target})
+            draw_loop(d, pos[n], pa, pb, COL_ONE_WAY if one_way else COL_EDGE, one_way)
+
+
+def draw_loop(d, box, pa, pb, color, arrow):
+    """Arco de pa a pb (dos puntos del mismo cuadro) que sale por el borde más cercano."""
+    bx, by = box
+    mx, my = (pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2
+    # Borde más cercano al punto medio: el arco se abre hacia ese lado, fuera del cuadro.
+    dists = {(0, -1): my - by, (0, 1): by + BOX_H - my, (-1, 0): mx - bx, (1, 0): bx + BOX_W - mx}
+    ox, oy = min(dists, key=dists.get)
+    out = dists[(ox, oy)] + 28 + 0.25 * ((pa[0] - pb[0]) ** 2 + (pa[1] - pb[1]) ** 2) ** 0.5
+    c1 = (pa[0] + ox * out, pa[1] + oy * out)
+    c2 = (pb[0] + ox * out, pb[1] + oy * out)
+    pts = cubic(pa, c1, c2, pb, steps=32)
+    d.line(pts, fill=COL_BG, width=6, joint="curve")
+    d.line(pts, fill=color, width=2, joint="curve")
+    if arrow:
+        draw_arrow(d, pts, color)
 
 
 def draw_arrow(d, pts, color):
@@ -527,7 +607,7 @@ def draw_links(d, links, pos, rooms):
     """Una línea por conexión, de la puerta en una room a la puerta de vuelta en la otra.
     Gris = ida y vuelta; naranja con flecha = puerta de ida (la otra room no tiene puerta de vuelta);
     amarillo = a una room que todavía no tiene escena."""
-    pairs, single = pair_doors(links)
+    pairs, single = pair_doors([l for l in links if l["a"] != l["b"]])
     lines = []
     for l, back in pairs:
         lines.append((door_point(pos[l["a"]], l), door_point(pos[l["b"]], back), l["a"], l["b"], False))
@@ -542,6 +622,7 @@ def draw_links(d, links, pos, rooms):
         d.line(pts, fill=color, width=2, joint="curve")
         if one_way:
             draw_arrow(d, pts, color)
+    draw_self_links(d, rooms, pos)
     # Las puertas encima: círculo = común, cuadrado = instant (borde de la room).
     for n, r in rooms.items():
         if n not in pos:
@@ -652,11 +733,59 @@ def draw_chip(d, xy, kind, n, hints, font, anchor="lt"):
     return box
 
 
+OBFUSCATE_CELL = 8  # px del mapa por "pixel" en --no-spoilers (8 = 24 px de la room, 1.5 tiles)
+OBFUSCATE_LEVELS = 4  # tonos del tramado
+BAYER4 = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+
+
+def dominant_color(img):
+    """Color medio de los píxeles con algo de color (ignora el negro del fondo), bien saturado."""
+    small = img.resize((64, 36), Image.BOX)
+    px = [small.getpixel((x, y)) for y in range(36) for x in range(64)]
+    px = [p for p in px if max(p) > 40]
+    if not px:
+        return COL_ROOM
+    avg = tuple(sum(c[i] for c in px) / len(px) for i in range(3))
+    lo, hi = min(avg), max(avg)
+    if hi - lo < 8:
+        return COL_ROOM
+    # Estirar hacia un color vivo: mínimo a ~40, máximo a ~230.
+    return tuple(int(40 + (c - lo) / (hi - lo) * 190) for c in avg)
+
+
+def obfuscate(img):
+    """Captura -> mosaico tramado: desenfocada, pixelada a OBFUSCATE_CELL px, en OBFUSCATE_LEVELS
+    tonos del color dominante (con tramado ordenado) y con juntas oscuras entre los "pixeles"."""
+    tint = dominant_color(img)
+    cw, ch = BOX_W // OBFUSCATE_CELL, BOX_H // OBFUSCATE_CELL + 1
+    small = img.filter(ImageFilter.GaussianBlur(6)).convert("L").resize((cw, ch), Image.BOX)
+    small = ImageOps.autocontrast(small, cutoff=1)
+    dark = tuple(int(c * 0.35 + b * 0.65) for c, b in zip((10, 10, 14), COL_BG))
+    palette = [tuple(int(dark[i] + (tint[i] * (0.35 + 0.65 * k / (OBFUSCATE_LEVELS - 1)) - dark[i])
+                         * (k > 0 or 0.0)) for i in range(3)) for k in range(OBFUSCATE_LEVELS)]
+    out = Image.new("RGB", (cw, ch))
+    for y in range(ch):
+        for x in range(cw):
+            v = small.getpixel((x, y)) / 255 * (OBFUSCATE_LEVELS - 1)
+            k = int(v) + (1 if (v - int(v)) > (BAYER4[y % 4][x % 4] + 0.5) / 16 else 0)
+            out.putpixel((x, y), palette[min(k, OBFUSCATE_LEVELS - 1)])
+    big = out.resize((cw * OBFUSCATE_CELL, ch * OBFUSCATE_CELL), Image.NEAREST).crop((0, 0, BOX_W, BOX_H))
+    d = ImageDraw.Draw(big)
+    grout = tuple(int(c * 0.6) for c in COL_BG)
+    for gx in range(0, BOX_W, OBFUSCATE_CELL):
+        d.line([(gx, 0), (gx, BOX_H)], fill=grout)
+    for gy in range(0, BOX_H, OBFUSCATE_CELL):
+        d.line([(0, gy), (BOX_W, gy)], fill=grout)
+    return big
+
+
 def main():
-    args = [a for a in sys.argv[1:] if a != "--no-capture"]
+    flags = {"--no-capture", "--no-spoilers"}
+    args = [a for a in sys.argv[1:] if a not in flags]
+    spoilers = "--no-spoilers" not in sys.argv[1:]
     if "--no-capture" not in sys.argv[1:]:
         capture_shots()
-    out = Path(args[0]) if args else ROOT / "tools" / "map.png"
+    out = Path(args[0]) if args else ROOT / "tools" / ("map.png" if spoilers else "map_public.png")
     rooms, edges = collect()
     if not rooms:
         sys.exit("no encontré rooms en scenes/rooms/")
@@ -668,9 +797,15 @@ def main():
         if i >= n_tablets:
             print(f"aviso: fragmento T{i} fuera de rango (hay {n_tablets}) en {', '.join(tablet_rooms[i])}")
 
+    if not spoilers:
+        for r in rooms.values():
+            r["altars"], r["tablets"] = [], []
     legend = ("HN: hint N  PN: puzzle N  TN: fragmento de tableta N  SN: secreta N  borde verde: inicio  "
               "o: puerta  cuadrado: puerta instant  rojo: puerta rota  gris: ida y vuelta  "
               "naranja: solo ida  amarillo: room sin escena")
+    if not spoilers:
+        legend = ("SN: secreta N  borde verde: inicio  o: puerta  cuadrado: puerta en el borde  "
+                  "gris: ida y vuelta  naranja: solo ida")
     w = max(w, MARGIN * 2 + len(legend) * 8)  # que entre la leyenda (8 px por caracter)
     img = Image.new("RGB", (w, h), COL_BG)
     d = ImageDraw.Draw(img)
@@ -685,6 +820,8 @@ def main():
         has_shot = not r["missing"] and shot.exists()
         if has_shot:
             thumb = Image.open(shot).convert("RGB").resize((BOX_W, BOX_H), Image.LANCZOS)
+            if not spoilers:
+                thumb = obfuscate(thumb)
             img.paste(thumb, (int(x), int(y)))
             d.rectangle([x, y, x + BOX_W, y + BOX_H], outline=border, width=3)
         else:
@@ -719,38 +856,39 @@ def main():
 
     d.text((MARGIN, h - MARGIN / 2 - 8), legend.upper(), font=font_small, fill=COL_EDGE)
 
-    # Machete a la izquierda: se arma una imagen más ancha y se pega el mapa a la derecha.
-    # Renglones: (título, None) o (texto, (kind, número)) con su etiqueta de color adelante.
-    sheet = [("PUZZLES", None)]
-    sheet += [(word, (0, n)) for n, word in puzzles.items()]
-    sheet += [("", None), ("HINTS", None)]
-    for n, (target, first) in hints.items():
-        if target:
-            text = f"> {puzzles[target]}"
-        else:
-            max_chars = (SIDE_W - 72) // 8
-            text = first if len(first) <= max_chars else first[: max_chars - 2] + ".."
-        sheet.append((text, (1, n)))
-    sheet += [("", None), ("TABLETS", None)]
-    for i in range(n_tablets):
-        where = tablet_rooms.get(i)
-        sheet.append((", ".join(where) if where else "SIN UBICAR", (TABLET, i)))
-    full = Image.new("RGB", (w + SIDE_W, max(h, MARGIN * 2 + (len(sheet) + 2) * SIDE_LINE)), COL_BG)
-    full.paste(img, (SIDE_W, 0))
-    ds = ImageDraw.Draw(full)
-    ds.rectangle([0, 0, SIDE_W - 16, full.height], fill=COL_SIDE_BG)
-    for i, (text, chip) in enumerate(sheet):
-        ty = MARGIN + i * SIDE_LINE
-        if chip is None:
-            ds.text((16, ty), text, font=font_small, fill=COL_HEADER)
-            continue
-        draw_chip(ds, (19, ty), chip[0], chip[1], hints, font_small)
-        if placed.get(chip, 0) != 1:  # sin ubicar o repetido
-            ds.text((52, ty), "*", font=font_small, fill=COL_WARN)
-        col = altar_color(chip[0], chip[1], hints)
-        ds.text((64, ty), text.upper(), font=font_small, fill=col)
-    ds.text((16, MARGIN + (len(sheet) + 1) * SIDE_LINE), "* SIN UBICAR/REPETIDO", font=font_small, fill=COL_WARN)
-    img = full
+    if spoilers:
+        # Machete a la izquierda: se arma una imagen más ancha y se pega el mapa a la derecha.
+        # Renglones: (título, None) o (texto, (kind, número)) con su etiqueta de color adelante.
+        sheet = [("PUZZLES", None)]
+        sheet += [(word, (0, n)) for n, word in puzzles.items()]
+        sheet += [("", None), ("HINTS", None)]
+        for n, (target, first) in hints.items():
+            if target:
+                text = f"> {puzzles[target]}"
+            else:
+                max_chars = (SIDE_W - 72) // 8
+                text = first if len(first) <= max_chars else first[: max_chars - 2] + ".."
+            sheet.append((text, (1, n)))
+        sheet += [("", None), ("TABLETS", None)]
+        for i in range(n_tablets):
+            where = tablet_rooms.get(i)
+            sheet.append((", ".join(where) if where else "SIN UBICAR", (TABLET, i)))
+        full = Image.new("RGB", (w + SIDE_W, max(h, MARGIN * 2 + (len(sheet) + 2) * SIDE_LINE)), COL_BG)
+        full.paste(img, (SIDE_W, 0))
+        ds = ImageDraw.Draw(full)
+        ds.rectangle([0, 0, SIDE_W - 16, full.height], fill=COL_SIDE_BG)
+        for i, (text, chip) in enumerate(sheet):
+            ty = MARGIN + i * SIDE_LINE
+            if chip is None:
+                ds.text((16, ty), text, font=font_small, fill=COL_HEADER)
+                continue
+            draw_chip(ds, (19, ty), chip[0], chip[1], hints, font_small)
+            if placed.get(chip, 0) != 1:  # sin ubicar o repetido
+                ds.text((52, ty), "*", font=font_small, fill=COL_WARN)
+            col = altar_color(chip[0], chip[1], hints)
+            ds.text((64, ty), text.upper(), font=font_small, fill=col)
+        ds.text((16, MARGIN + (len(sheet) + 1) * SIDE_LINE), "* SIN UBICAR/REPETIDO", font=font_small, fill=COL_WARN)
+        img = full
 
     img.save(out)
     print(f"mapa guardado en {out} ({len(rooms)} rooms, {len(edges)} puertas entre rooms)")

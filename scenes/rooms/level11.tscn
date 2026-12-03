@@ -72,6 +72,13 @@ sources/7 = SubResource("TileSetAtlasSource_aqg5f")
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_jyhfs"]
 shader = ExtResource("11_0sois")
 shader_parameter/amount = 0.2
+shader_parameter/crt = true
+shader_parameter/curvature = 0.035
+shader_parameter/corner_radius = 10.0
+shader_parameter/scanlines = 0.14
+shader_parameter/glow = 0.3
+shader_parameter/vignette = 0.35
+shader_parameter/brightness = 1.08
 
 [node name="Main" type="Node2D" unique_id=1210615546]
 script = ExtResource("1_8sv7n")
@@ -104,7 +111,15 @@ use_boat_point = true
 boat_point = Vector2(129, 187)
 facing = "L"
 
-[node name="Door2" parent="." unique_id=993677731 instance=ExtResource("12_7ieqr")]
+[node name="Door3" parent="." unique_id=993677731 instance=ExtResource("12_7ieqr")]
+position = Vector2(87, 150)
+target_scene = "uid://c4nkxgokxxptv"
+with_boat = true
+use_boat_point = true
+boat_point = Vector2(129, 187)
+facing = "L"
+
+[node name="Door2" parent="." unique_id=1815512683 instance=ExtResource("12_7ieqr")]
 position = Vector2(585, 182)
 target_scene = "uid://bgjjes3kf1y4q"
 instant = true
